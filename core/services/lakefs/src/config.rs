@@ -71,56 +71,59 @@ impl Configurator for LakefsConfig {
     type Builder = LakefsBuilder;
 
     fn from_uri(uri: &OperatorUri) -> Result<Self> {
-        let raw_path = uri.root().ok_or_else(|| {
-            Error::new(ErrorKind::ConfigInvalid, "uri path must contain repository")
-                .with_context("service", LAKEFS_SCHEME)
-        })?;
-
-        let (repository, remainder) = match raw_path.split_once('/') {
-            Some((repo, rest)) => (repo, Some(rest)),
-            None => (raw_path, None),
-        };
-
-        let repository = if repository.is_empty() {
-            None
-        } else {
-            Some(repository)
-        }
-        .ok_or_else(|| {
-            Error::new(
-                ErrorKind::ConfigInvalid,
-                "repository is required in uri path",
-            )
-            .with_context("service", LAKEFS_SCHEME)
-        })?;
-
         let mut map = uri.options().clone();
+
         if let Some(authority) = uri.authority() {
             map.insert("endpoint".to_string(), format!("https://{authority}"));
         }
-        map.insert("repository".to_string(), repository.to_string());
 
-        if let Some(rest) = remainder {
-            if map.contains_key("branch") {
-                if !rest.is_empty() {
-                    map.insert("root".to_string(), rest.to_string());
-                }
-            } else {
-                let (branch, maybe_root) = match rest.split_once('/') {
-                    Some((branch_part, root_part)) => (branch_part, Some(root_part)),
-                    None => (rest, None),
-                };
+        // `lakefs://<endpoint>/<repository>/<branch>/<root>` URIs provide
+        // repository, branch and root through the URI itself. A bare scheme
+        // like `lakefs` (used by `Operator::via_iter`) must fall back to the
+        // options so that `OPENDAL_LAKEFS_REPOSITORY` environment variables
+        // work like they do for other services.
+        if let Some(raw_path) = uri.root() {
+            let (repository, remainder) = match raw_path.split_once('/') {
+                Some((repo, rest)) => (repo, Some(rest)),
+                None => (raw_path, None),
+            };
 
-                if !branch.is_empty() {
-                    map.insert("branch".to_string(), branch.to_string());
-                }
+            if !repository.is_empty() {
+                map.insert("repository".to_string(), repository.to_string());
+            }
 
-                if let Some(root_part) = maybe_root
-                    && !root_part.is_empty()
-                {
-                    map.insert("root".to_string(), root_part.to_string());
+            if let Some(rest) = remainder {
+                if map.contains_key("branch") {
+                    if !rest.is_empty() {
+                        map.insert("root".to_string(), rest.to_string());
+                    }
+                } else {
+                    let (branch, maybe_root) = match rest.split_once('/') {
+                        Some((branch_part, root_part)) => (branch_part, Some(root_part)),
+                        None => (rest, None),
+                    };
+
+                    if !branch.is_empty() {
+                        map.insert("branch".to_string(), branch.to_string());
+                    }
+
+                    if let Some(root_part) = maybe_root
+                        && !root_part.is_empty()
+                    {
+                        map.insert("root".to_string(), root_part.to_string());
+                    }
                 }
             }
+        }
+
+        // The repository must be provided either via the URI path or the
+        // options; `#[serde(default)]` would otherwise silently turn a missing
+        // field into `None`.
+        if map.get("repository").is_none_or(String::is_empty) {
+            return Err(
+                Error::new(ErrorKind::ConfigInvalid, "repository is required")
+                    .with_context("service", LAKEFS_SCHEME),
+            );
         }
 
         Self::from_iter(map)
@@ -155,6 +158,24 @@ mod tests {
         let uri = OperatorUri::new("lakefs://api.example.com", Vec::<(String, String)>::new())?;
 
         assert!(LakefsConfig::from_uri(&uri).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn from_uri_falls_back_to_options_for_repository() -> Result<()> {
+        let uri = OperatorUri::new(
+            "lakefs://",
+            vec![
+                ("endpoint".to_string(), "http://127.0.0.1:8000".to_string()),
+                ("repository".to_string(), "sample".to_string()),
+                ("branch".to_string(), "main".to_string()),
+            ],
+        )?;
+
+        let cfg = LakefsConfig::from_uri(&uri)?;
+        assert_eq!(cfg.endpoint.as_deref(), Some("http://127.0.0.1:8000"));
+        assert_eq!(cfg.repository.as_deref(), Some("sample"));
+        assert_eq!(cfg.branch.as_deref(), Some("main"));
         Ok(())
     }
 
