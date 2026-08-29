@@ -161,6 +161,7 @@ impl Builder for LakefsBuilder {
                     list: true,
 
                     read: true,
+                    read_with_if_none_match: true,
                     read_with_suffix: true,
                     write: true,
                     delete: true,

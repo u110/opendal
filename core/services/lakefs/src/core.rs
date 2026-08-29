@@ -85,7 +85,7 @@ impl LakefsCore {
         ctx: &OperationContext,
         path: &str,
         range: BytesRange,
-        _args: &OpRead,
+        args: &OpRead,
     ) -> Result<Response<HttpBody>> {
         let p = build_abs_path(&self.root, path)
             .trim_end_matches('/')
@@ -103,6 +103,10 @@ impl LakefsCore {
 
         let auth_header_content = format_authorization_by_basic(&self.username, &self.password)?;
         req = req.header(header::AUTHORIZATION, auth_header_content);
+
+        if let Some(if_none_match) = args.if_none_match() {
+            req = req.header(header::IF_NONE_MATCH, if_none_match);
+        }
 
         if !range.is_full() {
             req = req.header(header::RANGE, range.to_header());
@@ -273,9 +277,10 @@ impl LakefsCore {
 
         let mut meta = Metadata::new(mode);
 
-        // Set checksum as etag
+        // Quote the checksum to match the `ETag` header returned by getObject;
+        // lakeFS compares `If-None-Match` against the quoted form only.
         if !status.checksum.is_empty() {
-            meta.set_etag(&status.checksum);
+            meta.set_etag(&format!("\"{}\"", status.checksum));
         }
 
         // Set content length
@@ -354,7 +359,9 @@ mod error {
             StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
                 (ErrorKind::PermissionDenied, false)
             }
-            StatusCode::PRECONDITION_FAILED => (ErrorKind::ConditionNotMatch, false),
+            StatusCode::NOT_MODIFIED | StatusCode::PRECONDITION_FAILED => {
+                (ErrorKind::ConditionNotMatch, false)
+            }
             StatusCode::INTERNAL_SERVER_ERROR
             | StatusCode::BAD_GATEWAY
             | StatusCode::SERVICE_UNAVAILABLE
